@@ -560,6 +560,9 @@ bool GStreamerCapture::grabFrame()
     // start the pipeline if it was not in playing state yet
     if (!this->isPipelinePlaying())
         this->startPipeline();
+
+    if (!pipeline)
+        return false;
     // bail out if EOS
 
     if (vEOS)
@@ -1200,7 +1203,7 @@ void GStreamerCapture::startPipeline()
         // wait for status update
         status = gst_element_get_state(pipeline, NULL, NULL, openTimeout);
     }
-    if (status == GST_STATE_CHANGE_FAILURE)
+    if (status == GST_STATE_CHANGE_FAILURE || status == GST_STATE_CHANGE_ASYNC)
     {
         handleMessage(pipeline);
         gst_element_set_state(pipeline, GST_STATE_NULL);
@@ -1366,6 +1369,27 @@ bool GStreamerCapture::open(int id, const cv::VideoCaptureParameters& params)
 bool GStreamerCapture::open(const String &filename_, const cv::VideoCaptureParameters& params)
 {
     gst_initializer::init();
+
+    if (params.has(CAP_PROP_OPEN_TIMEOUT_MSEC))
+    {
+        const int timeout = params.get<int>(CAP_PROP_OPEN_TIMEOUT_MSEC);
+        if (timeout <= 0)
+            return false;
+        openTimeout = static_cast<GstClockTime>(timeout) * GST_MSECOND;
+    }
+
+    if (params.has(CAP_PROP_READ_TIMEOUT_MSEC))
+    {
+#if FULL_GST_VERSION >= VERSION_NUM(1,10,0)
+        const int timeout = params.get<int>(CAP_PROP_READ_TIMEOUT_MSEC);
+        if (timeout <= 0)
+            return false;
+        readTimeout = static_cast<GstClockTime>(timeout) * GST_MSECOND;
+#else
+        CV_WARN("Read timeout requires GStreamer 1.10 or later");
+        return false;
+#endif
+    }
 
     if (!configureHW(params))
     {
@@ -1690,7 +1714,7 @@ bool GStreamerCapture::open(const String &filename_, const cv::VideoCaptureParam
             // wait for status update
             status = gst_element_get_state(pipeline, NULL, NULL, openTimeout);
         }
-        if (status == GST_STATE_CHANGE_FAILURE)
+        if (status == GST_STATE_CHANGE_FAILURE || status == GST_STATE_CHANGE_ASYNC)
         {
             GST_DEBUG_BIN_TO_DOT_FILE(GST_BIN(pipeline.get()), GST_DEBUG_GRAPH_SHOW_ALL, "pipeline-error");
             handleMessage(pipeline);
@@ -1707,6 +1731,13 @@ bool GStreamerCapture::open(const String &filename_, const cv::VideoCaptureParam
 
             GSafePtr<GstCaps> buffer_caps;
             buffer_caps.attach(gst_pad_get_current_caps(pad));
+            if (!buffer_caps || gst_caps_is_empty(buffer_caps.get()) || gst_caps_is_any(buffer_caps.get()))
+            {
+                CV_WARN("GStreamer pipeline did not negotiate stream capabilities");
+                gst_element_set_state(pipeline, GST_STATE_NULL);
+                pipeline.release();
+                return false;
+            }
 
             const GstStructure *structure = gst_caps_get_structure(buffer_caps, 0);  // no lifetime transfer
             if (!gst_structure_get_int (structure, "width", &width) ||
@@ -1792,6 +1823,13 @@ bool GStreamerCapture::open(const String &filename_, const cv::VideoCaptureParam
 
             GSafePtr<GstCaps> buffer_caps;
             buffer_caps.attach(gst_pad_get_current_caps(pad));
+            if (!buffer_caps || gst_caps_is_empty(buffer_caps.get()) || gst_caps_is_any(buffer_caps.get()))
+            {
+                CV_WARN("GStreamer pipeline did not negotiate stream capabilities");
+                gst_element_set_state(pipeline, GST_STATE_NULL);
+                pipeline.release();
+                return false;
+            }
 
             GstAudioInfo info = {};
             if (gst_audio_info_from_caps(&info, buffer_caps))
