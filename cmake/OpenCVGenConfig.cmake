@@ -109,6 +109,22 @@ function(ocv_gen_config TMP_DIR NESTED_PATH ROOT_NAME)
   ocv_path_join(__install_nested "${OPENCV_CONFIG_INSTALL_PATH}" "${NESTED_PATH}")
   ocv_path_join(__tmp_nested "${TMP_DIR}" "${NESTED_PATH}")
 
+  if(WIN32 AND OPENCV_INSTALL_CONFIG_PER_BUILD_TYPE)
+    get_property(__multi_config GLOBAL PROPERTY GENERATOR_IS_MULTI_CONFIG)
+    if(__multi_config OR NOT CMAKE_BUILD_TYPE)
+      message(FATAL_ERROR "Configuration-specific exports require a single-config build")
+    endif()
+
+    string(TOLOWER "${CMAKE_BUILD_TYPE}" __build_config)
+
+    set(__config_install_path "${__install_nested}")
+    set(__install_nested "${__install_nested}/${__build_config}")
+    set(__tmp_nested "${__tmp_nested}/${__build_config}")
+
+    file(MAKE_DIRECTORY "${__tmp_nested}")
+  endif()
+
+
   file(RELATIVE_PATH OpenCV_INSTALL_PATH_RELATIVE_CONFIGCMAKE "${CMAKE_INSTALL_PREFIX}/${__install_nested}" "${CMAKE_INSTALL_PREFIX}/")
 
   ocv_cmake_hook(PRE_CMAKE_CONFIG_INSTALL)
@@ -120,6 +136,43 @@ function(ocv_gen_config TMP_DIR NESTED_PATH ROOT_NAME)
       "${TMP_DIR}/OpenCVConfig-version.cmake"
       "${__tmp_nested}/OpenCVConfig.cmake"
       DESTINATION "${__install_nested}" COMPONENT dev)
+
+
+  if(WIN32 AND OPENCV_INSTALL_CONFIG_PER_BUILD_TYPE)
+    file(MAKE_DIRECTORY "${TMP_DIR}/config-dispatch")
+
+    file(WRITE "${TMP_DIR}/config-dispatch/OpenCVConfig.cmake" [=[
+if(NOT CMAKE_BUILD_TYPE)
+    set(OpenCV_FOUND FALSE)
+    set(OpenCV_NOT_FOUND_MESSAGE "OpenCV requires an explicit build configuration")
+    return()
+endif()
+
+string(TOLOWER "${CMAKE_BUILD_TYPE}" _opencv_config)
+
+set(_opencv_config_file
+    "${CMAKE_CURRENT_LIST_DIR}/${_opencv_config}/OpenCVConfig.cmake")
+
+if(NOT EXISTS "${_opencv_config_file}")
+    set(OpenCV_FOUND FALSE)
+    set(OpenCV_NOT_FOUND_MESSAGE
+        "OpenCV was not installed for ${CMAKE_BUILD_TYPE}")
+    return()
+endif()
+
+set(OPENCV_MAP_IMPORTED_CONFIG "")
+include("${_opencv_config_file}")
+
+unset(_opencv_config_file)
+unset(_opencv_config)
+]=])
+
+    install(FILES
+        "${TMP_DIR}/config-dispatch/OpenCVConfig.cmake"
+        "${TMP_DIR}/OpenCVConfig-version.cmake"
+        DESTINATION "${__config_install_path}"
+        COMPONENT dev)
+  endif()
 
   if(ROOT_NAME)
     # Root config file
